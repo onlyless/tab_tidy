@@ -7,16 +7,18 @@ test("normalizeTitle handles whitespace, width, and case", () => {
   assert.equal(normalizeTitle("  Ｔｅｓｔ   Page  "), "test page");
 });
 
-test("normalizeUrl treats fragment variants as the same page", () => {
-  assert.equal(normalizeUrl("https://EXAMPLE.com/docs#intro"), "https://example.com/docs");
+test("normalizeUrl canonicalizes host and empty fragment while preserving hash routes", () => {
+  assert.equal(normalizeUrl("https://EXAMPLE.com:443/docs#"), "https://example.com/docs");
+  assert.equal(normalizeUrl("https://EXAMPLE.com/app#/cluster-a"), "https://example.com/app#/cluster-a");
+  assert.equal(normalizeUrl("https://EXAMPLE.com/docs#intro"), "https://example.com/docs#intro");
   assert.equal(normalizeUrl("not a URL"), "");
 });
 
 test("duplicate plan keeps the most recently accessed tab", () => {
   const plan = getDuplicatePlan([
-    { id: 1, title: "Docs", active: false, pinned: true, lastAccessed: 100 },
-    { id: 2, title: " docs ", active: true, pinned: false, lastAccessed: 90 },
-    { id: 3, title: "Other", active: false }
+    { id: 1, title: "Docs", url: "https://example.com/docs", active: false, pinned: true, lastAccessed: 100 },
+    { id: 2, title: " docs ", url: "https://EXAMPLE.com/docs#", active: true, pinned: false, lastAccessed: 90 },
+    { id: 3, title: "Other", url: "https://example.com/other", active: false }
   ]);
   assert.deepEqual(plan.keepIds, [1]);
   assert.deepEqual(plan.removeIds, [2]);
@@ -24,9 +26,9 @@ test("duplicate plan keeps the most recently accessed tab", () => {
 
 test("duplicate plan closes older inactive tabs before the newest tab", () => {
   const plan = getDuplicatePlan([
-    { id: 4, title: "Inbox", pinned: false, lastAccessed: 300 },
-    { id: 5, title: "Inbox", pinned: true, lastAccessed: 100 },
-    { id: 6, title: "Inbox", pinned: false, lastAccessed: 400 }
+    { id: 4, title: "Inbox", url: "https://mail.example.com/inbox", pinned: false, lastAccessed: 300 },
+    { id: 5, title: "Inbox", url: "https://mail.example.com/inbox", pinned: true, lastAccessed: 100 },
+    { id: 6, title: "Inbox", url: "https://mail.example.com/inbox", pinned: false, lastAccessed: 400 }
   ]);
   assert.deepEqual(plan.keepIds, [6]);
   assert.deepEqual(plan.removeIds, [4, 5]);
@@ -34,8 +36,8 @@ test("duplicate plan closes older inactive tabs before the newest tab", () => {
 
 test("duplicate plan uses active and pinned states only to break access-time ties", () => {
   const plan = getDuplicatePlan([
-    { id: 7, title: "Tasks", active: false, pinned: true, lastAccessed: 500 },
-    { id: 8, title: "Tasks", active: true, pinned: false, lastAccessed: 500 }
+    { id: 7, title: "Tasks", url: "https://tasks.example.com/list", active: false, pinned: true, lastAccessed: 500 },
+    { id: 8, title: "Tasks", url: "https://tasks.example.com/list", active: true, pinned: false, lastAccessed: 500 }
   ]);
   assert.deepEqual(plan.keepIds, [8]);
   assert.deepEqual(plan.removeIds, [7]);
@@ -44,23 +46,45 @@ test("duplicate plan uses active and pinned states only to break access-time tie
 test("duplicate plan detects the same Edge page when dynamic titles differ", () => {
   const plan = getDuplicatePlan([
     { id: 9, title: "(2) Inbox", url: "https://mail.example.com/inbox", lastAccessed: 100 },
-    { id: 10, title: "Inbox", url: "https://mail.example.com/inbox#latest", lastAccessed: 300 }
+    { id: 10, title: "Inbox", url: "https://mail.example.com/inbox", lastAccessed: 300 }
   ]);
   assert.deepEqual(plan.keepIds, [10]);
   assert.deepEqual(plan.removeIds, [9]);
 });
 
-test("duplicate plan still detects matching titles across different URLs", () => {
+test("duplicate plan does not close tabs with matching titles across different URLs", () => {
   const plan = getDuplicatePlan([
     { id: 11, title: "Documentation", url: "https://a.example/docs", lastAccessed: 200 },
     { id: 12, title: " documentation ", url: "https://b.example/docs", lastAccessed: 100 }
   ]);
-  assert.deepEqual(plan.keepIds, [11]);
-  assert.deepEqual(plan.removeIds, [12]);
+  assert.deepEqual(plan.keepIds, []);
+  assert.deepEqual(plan.removeIds, []);
 });
 
-test("blank titles do not count as duplicates", () => {
-  assert.equal(getDuplicatePlan([{ id: 1, title: "" }, { id: 2 }]).removeIds.length, 0);
+test("duplicate plan keeps tabs with different hash routes or fragments", () => {
+  const plan = getDuplicatePlan([
+    { id: 13, title: "Console", url: "https://console.example.com/#/service-a", lastAccessed: 200 },
+    { id: 14, title: "Console", url: "https://console.example.com/#/service-b", lastAccessed: 100 },
+    { id: 15, title: "Sheet", url: "https://sheets.example.com/doc#gid=1", lastAccessed: 200 },
+    { id: 16, title: "Sheet", url: "https://sheets.example.com/doc#gid=2", lastAccessed: 100 }
+  ]);
+  assert.deepEqual(plan.keepIds, []);
+  assert.deepEqual(plan.removeIds, []);
+});
+
+test("duplicate plan prefers pendingUrl while a tab is navigating or loading", () => {
+  const plan = getDuplicatePlan([
+    { id: 17, title: "Console", url: "https://console.example.com/a", lastAccessed: 200 },
+    { id: 18, title: "Console", url: "https://console.example.com/a", pendingUrl: "https://console.example.com/b", lastAccessed: 100 },
+    { id: 19, title: "", url: "about:blank", pendingUrl: "https://example.com/one", lastAccessed: 100 },
+    { id: 20, title: "", url: "about:blank", pendingUrl: "https://example.com/two", lastAccessed: 200 }
+  ]);
+  assert.deepEqual(plan.keepIds, []);
+  assert.deepEqual(plan.removeIds, []);
+});
+
+test("tabs without valid URLs do not count as duplicates", () => {
+  assert.equal(getDuplicatePlan([{ id: 1, title: "Same" }, { id: 2, title: "Same", url: "not-a-url" }]).removeIds.length, 0);
 });
 
 test("search matches both title and URL without case sensitivity", () => {
